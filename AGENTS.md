@@ -33,6 +33,10 @@ module. The agent resolves the path from the original project before starting
 the staged app. Explicit runtime overrides take precedence. This setting
 applies only to local source staging and adds no files to deployment images.
 
+Native source-selected application stages belong to the agent process. Runtime
+Stop leaves the stage available for Start; explicit Destroy or terminal agent
+exit removes the private stage and its installer scratch directory.
+
 ## How to behave
 
 Fleet standard — [handbook#68](https://github.com/obin-ai/handbook/issues/68).

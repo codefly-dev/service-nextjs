@@ -4,6 +4,7 @@ import (
 	"context"
 	"embed"
 	"fmt"
+	"os"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -330,6 +331,11 @@ func main() {
 	svc := NewService()
 	code := NewCode(svc)
 	runtime := NewRuntime(svc)
+	defer func() {
+		if err := runtime.sourceStages.release(); err != nil {
+			fmt.Fprintf(os.Stderr, "remove Next.js agent staging directory: %v\n", err)
+		}
+	}()
 	tooling := NewTooling(code, runtime)
 	agents.Serve(agents.PluginRegistration{
 		Agent:   svc,

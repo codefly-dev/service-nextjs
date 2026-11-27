@@ -9,13 +9,35 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 
 	"github.com/codefly-dev/core/wool"
 )
 
+// One agent process can be stopped and started several times. Keep its stages
+// until Destroy or terminal agent exit, including the temporary npm package
+// builds launched by the CLI installer.
+type localStageOwner struct {
+	mu   sync.Mutex
+	root string
+}
+
+func (owner *localStageOwner) release() error {
+	owner.mu.Lock()
+	defer owner.mu.Unlock()
+	if owner.root == "" {
+		return nil
+	}
+	if err := os.RemoveAll(owner.root); err != nil {
+		return err
+	}
+	owner.root = ""
+	return nil
+}
+
 // The CLI owns checkout selection and package builds. The runtime owns only
 // the private copy's lifetime. A failed stage leaves the checkout untouched.
-func stageLocalNodeService(ctx context.Context, service, project string) (scratch, staged string, err error) {
+func (owner *localStageOwner) stage(ctx context.Context, service, project string) (scratch, staged string, err error) {
 	if os.Getenv("CODEFLY_LOCAL_SOURCE_ROOT") == "" && os.Getenv("CODEFLY_LOCAL_SOURCE_BRANCH") == "" {
 		return "", project, nil
 	}
@@ -35,12 +57,21 @@ func stageLocalNodeService(ctx context.Context, service, project string) (scratc
 	if binary == "" {
 		return "", "", fmt.Errorf("local Node.js source selection requires CODEFLY_BINARY from the invoking CLI")
 	}
-	scratch, err = os.MkdirTemp("", "codefly-nextjs-")
+	owner.mu.Lock()
+	defer owner.mu.Unlock()
+	if owner.root == "" {
+		owner.root, err = os.MkdirTemp("", "codefly-next-runtime-")
+		if err != nil {
+			return "", "", err
+		}
+	}
+	scratch, err = os.MkdirTemp(owner.root, "codefly-nextjs-")
 	if err != nil {
 		return "", "", err
 	}
 	cmd := exec.CommandContext(ctx, binary, "local-npm-service", service, project)
 	cmd.Dir = scratch
+	cmd.Env = append(os.Environ(), "TMPDIR="+owner.root, "TMP="+owner.root, "TEMP="+owner.root)
 	if output, err := cmd.Output(); err != nil {
 		_ = os.RemoveAll(scratch)
 		failure := fmt.Errorf("stage selected Node.js sources for %s%s: %w", project, stageFailureCause(err, output), err)

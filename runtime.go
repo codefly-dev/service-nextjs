@@ -53,6 +53,7 @@ type Runtime struct {
 	// linkWarnings remembers which uninstalled-linked-package reasons have
 	// been reported, for which link set. Guarded by dependenciesMu.
 	linkWarnings        map[string]bool
+	sourceStages        localStageOwner
 	localSourceStage    string
 	localSourceOriginal string
 }
@@ -117,7 +118,7 @@ func (s *Runtime) CreateRunnerEnvironment(ctx context.Context) error {
 		return fmt.Errorf("local npm source selection for %s requires the native Next.js runner", s.sourceLocation)
 	}
 	if s.localSourceStage == "" {
-		stage, project, err := stageLocalNodeService(ctx, s.Location, s.sourceLocation)
+		stage, project, err := s.sourceStages.stage(ctx, s.Location, s.sourceLocation)
 		if err != nil {
 			return err
 		}
@@ -795,10 +796,10 @@ func (s *Runtime) Destroy(ctx context.Context, req *runtimev1.DestroyRequest) (*
 		s.runnerEnvironment = nil
 	}
 
+	if err := s.sourceStages.release(); err != nil {
+		return s.Runtime.DestroyError(err)
+	}
 	if s.localSourceStage != "" {
-		if err := os.RemoveAll(s.localSourceStage); err != nil {
-			return s.Runtime.DestroyError(err)
-		}
 		s.setSourceLocation(s.localSourceOriginal)
 		s.localSourceOriginal = ""
 		s.localSourceStage = ""

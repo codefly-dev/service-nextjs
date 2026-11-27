@@ -1,15 +1,22 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
+	"github.com/codefly-dev/core/agents"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/metadata"
 	"io"
 	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 
 	basev1 "github.com/codefly-dev/core/generated/go/codefly/base/v1"
 	runtimev1 "github.com/codefly-dev/core/generated/go/codefly/services/runtime/v1"
@@ -36,7 +43,9 @@ func TestLocalSourceStageUsesTheInvokingCLIAndCleansFailedStages(t *testing.T) {
 	require.NoError(t, os.WriteFile(script, []byte("#!/bin/sh\n[ \"$1\" = local-npm-service ] || exit 2\npwd > \"$TEST_STAGE_CWD\"\necho 'npm error code ENOTFOUND' >&2\necho 'registry URL contains SECRET-SENTINEL' >&2\necho 'codefly: local npm package failed: @example/kit' >&2\nexit 7\n"), 0700))
 	capture := &stageLogCapture{}
 	ctx := wool.New(t.Context(), &wool.Resource{Kind: "service", Unique: "saas/frontend"}).WithLogger(capture).Inject(t.Context())
-	_, _, err := stageLocalNodeService(ctx, service, project)
+	owner := &localStageOwner{}
+	t.Cleanup(func() { require.NoError(t, owner.release()) })
+	_, _, err := owner.stage(ctx, service, project)
 	require.ErrorContains(t, err, "exit status 7")
 	require.ErrorContains(t, err, "@example/kit")
 	require.ErrorContains(t, err, "ENOTFOUND")
@@ -96,7 +105,9 @@ func TestNativeNextServesEditedSourcePackage(t *testing.T) {
 		manifest := filepath.Join(dir, "code", "package.json")
 		t.Cleanup(func() { require.NoError(t, os.WriteFile(manifest, pkg, 0600)) })
 		require.NoError(t, os.WriteFile(manifest, []byte(`{"name":"app","dependencies":{"@codefly-dev/missing":"1.0.0"}}`), 0600))
-		_, _, err := stageLocalNodeService(t.Context(), dir, filepath.Join(dir, "code"))
+		owner := &localStageOwner{}
+		t.Cleanup(func() { require.NoError(t, owner.release()) })
+		_, _, err := owner.stage(t.Context(), dir, filepath.Join(dir, "code"))
 		require.ErrorContains(t, err, "expected one local source for @codefly-dev/missing, found 0")
 	})
 	t.Run("failed local package is reported by the invoking CLI", func(t *testing.T) {
@@ -105,7 +116,9 @@ func TestNativeNextServesEditedSourcePackage(t *testing.T) {
 		t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 		capture := &stageLogCapture{}
 		ctx := wool.New(t.Context(), &wool.Resource{Kind: "service", Unique: "app/frontend"}).WithLogger(capture).Inject(t.Context())
-		_, _, err := stageLocalNodeService(ctx, dir, filepath.Join(dir, "code"))
+		owner := &localStageOwner{}
+		t.Cleanup(func() { require.NoError(t, owner.release()) })
+		_, _, err := owner.stage(ctx, dir, filepath.Join(dir, "code"))
 		require.ErrorContains(t, err, "@codefly-dev/local-next-kit")
 		logs := strings.Join(capture.lines, "\n")
 		require.Contains(t, logs, "@codefly-dev/local-next-kit")
@@ -118,43 +131,82 @@ func TestNativeNextServesEditedSourcePackage(t *testing.T) {
 	ports, err := network.NewRuntimeManager(ctx, nil)
 	require.NoError(t, err)
 	ports.WithTemporaryPorts()
-	rt := NewRuntime(NewService())
 	runtimeEnv, err := env.Proto()
 	require.NoError(t, err)
-	loaded, err := rt.Load(ctx, &runtimev1.LoadRequest{Identity: id, Environment: runtimeEnv, DisableCatch: true})
-	require.NoError(t, err)
-	require.Equal(t, runtimev1.LoadStatus_READY, loaded.GetStatus().GetState(), "%v", loaded)
-	kind := resources.NewRuntimeContextNative()
-	maps, err := ports.GenerateNetworkMappings(ctx, env, ws, rt.Identity, rt.Endpoints, kind)
-	require.NoError(t, err)
-	initialized, err := rt.Init(ctx, &runtimev1.InitRequest{RuntimeContext: kind, ProposedNetworkMappings: maps})
-	require.NoError(t, err)
-	require.Equal(t, runtimev1.InitStatus_READY, initialized.GetStatus().GetState(), "%v", initialized)
-	staged := rt.localSourceStage
-	t.Cleanup(func() {
-		_, _ = rt.Stop(context.Background(), &runtimev1.StopRequest{})
-		_, _ = rt.Destroy(context.Background(), &runtimev1.DestroyRequest{})
-		require.NoDirExists(t, staged)
-	})
-	start, err := rt.Start(ctx, &runtimev1.StartRequest{})
-	require.NoError(t, err)
-	require.Equal(t, runtimev1.StartStatus_STARTED, start.GetStatus().GetState(), "%v", start)
-	endpoint, err := resources.FindNetworkInstanceInNetworkMappings(ctx, maps, rt.HttpEndpoint, resources.NewNativeNetworkAccess())
-	require.NoError(t, err)
-	res, err := http.Get(endpoint.Address)
-	require.NoError(t, err)
-	defer func() { _ = res.Body.Close() }()
-	body, err := io.ReadAll(res.Body)
-	require.NoError(t, err)
-	require.Equal(t, http.StatusOK, res.StatusCode)
-	require.Contains(t, string(body), "edited local Next kit")
-	fixtureRes, err := http.Get(strings.TrimRight(endpoint.Address, "/") + "/api/fixtures")
-	require.NoError(t, err)
-	defer func() { _ = fixtureRes.Body.Close() }()
-	fixture, err := io.ReadAll(fixtureRes.Body)
-	require.NoError(t, err)
-	require.Equal(t, http.StatusOK, fixtureRes.StatusCode)
-	require.Equal(t, "module fixture", string(fixture))
+	for _, failStart := range []bool{false, true} {
+		name := "terminal stop after restart"
+		if failStart {
+			name = "terminal stop after failed startup"
+		}
+		t.Run(name, func(t *testing.T) {
+			client, lifetime, exit := startLocalSourceAgent(t)
+			ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+			defer cancel()
+			ctx = metadata.AppendToOutgoingContext(ctx, agents.AuthMetadataKey, "test-local-agent")
+			loaded, err := client.Load(ctx, &runtimev1.LoadRequest{Identity: id, Environment: runtimeEnv, DisableCatch: true})
+			require.NoError(t, err)
+			require.Equal(t, runtimev1.LoadStatus_READY, loaded.GetStatus().GetState(), "%v", loaded)
+			kind := resources.NewRuntimeContextNative()
+			mappings, err := ports.GenerateNetworkMappings(ctx, env, ws, resources.ServiceIdentityFromProto(id), loaded.GetEndpoints(), kind)
+			require.NoError(t, err)
+			initialized, err := client.Init(ctx, &runtimev1.InitRequest{RuntimeContext: kind, ProposedNetworkMappings: mappings})
+			require.NoError(t, err)
+			require.Equal(t, runtimev1.InitStatus_READY, initialized.GetStatus().GetState(), "%v", initialized)
+			// Fail after the full dependency stage was created, as in a real
+			// startup failure: the module fixture directory is absent.
+			fixtures := filepath.Join(filepath.Dir(dir), "fixtures")
+			if failStart {
+				moved := fixtures + "-moved"
+				require.NoError(t, os.Rename(fixtures, moved))
+				t.Cleanup(func() { require.NoError(t, os.Rename(moved, fixtures)) })
+			}
+			start, err := client.Start(ctx, &runtimev1.StartRequest{})
+			require.NoError(t, err)
+			if failStart {
+				require.Equal(t, runtimev1.StartStatus_ERROR, start.GetStatus().GetState(), "%v", start)
+			} else {
+				require.Equal(t, runtimev1.StartStatus_STARTED, start.GetStatus().GetState(), "%v", start)
+				httpEndpoint, err := resources.FindHTTPEndpoint(ctx, loaded.GetEndpoints())
+				require.NoError(t, err)
+				net, err := resources.FindNetworkInstanceInNetworkMappings(ctx, mappings, httpEndpoint, resources.NewNativeNetworkAccess())
+				require.NoError(t, err)
+				checkPage := func(path, expected string) {
+					t.Helper()
+					res, err := http.Get(strings.TrimRight(net.Address, "/") + path)
+					require.NoError(t, err)
+					defer func() { _ = res.Body.Close() }()
+					body, err := io.ReadAll(res.Body)
+					require.NoError(t, err)
+					require.Equal(t, http.StatusOK, res.StatusCode)
+					require.Contains(t, string(body), expected)
+				}
+				checkPage("/", "edited local Next kit")
+				stopped, err := client.Stop(ctx, &runtimev1.StopRequest{})
+				require.NoError(t, err)
+				require.Equal(t, runtimev1.StopStatus_SUCCESS, stopped.GetStatus().GetState())
+				restart, err := client.Start(ctx, &runtimev1.StartRequest{})
+				require.NoError(t, err)
+				require.Equal(t, runtimev1.StartStatus_STARTED, restart.GetStatus().GetState(), "%v", restart)
+				checkPage("/api/fixtures", "module fixture")
+			}
+			stopped, err := client.Stop(ctx, &runtimev1.StopRequest{})
+			require.NoError(t, err)
+			require.Equal(t, runtimev1.StopStatus_SUCCESS, stopped.GetStatus().GetState())
+			var stages []string
+			require.NoError(t, filepath.WalkDir(lifetime, func(path string, d os.DirEntry, err error) error {
+				if err == nil && d.IsDir() && strings.HasPrefix(d.Name(), "codefly-nextjs-") {
+					stages = append(stages, path)
+				}
+				return err
+			}))
+			require.Len(t, stages, 1, "ordinary Stop keeps the isolated app ready for a restart")
+			exit() // The CLI closes the agent after Stop; it sends no Destroy.
+			require.NoDirExists(t, stages[0])
+			entries, err := filepath.Glob(filepath.Join(lifetime, "codefly-next-runtime-*"))
+			require.NoError(t, err)
+			require.Empty(t, entries, "the terminal agent releases its installer scratch too")
+		})
+	}
 	require.NoDirExists(t, filepath.Join(dir, "code", "node_modules"))
 }
 
@@ -171,4 +223,62 @@ func TestSelectedNodeSourcesRefuseUnsupportedRunners(t *testing.T) {
 			require.Nil(t, rt.runnerEnvironment)
 		})
 	}
+}
+
+// Re-execute the test binary as the real agent entry point. A private TMPDIR
+// makes leaked stages measurable without inspecting other active runs.
+func startLocalSourceAgent(t *testing.T) (runtimev1.RuntimeClient, string, func()) {
+	t.Helper()
+	lifetime, err := os.MkdirTemp("", "next-lifecycle-")
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, os.RemoveAll(lifetime)) })
+	cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestNextAgentEntrypoint$")
+	cmd.Env = append(os.Environ(), "CODEFLY_TEST_AGENT_PROCESS=1", "CODEFLY_AGENT_TOKEN=test-local-agent", "CODEFLY_AGENT_UDS_PATH=", "TMPDIR="+lifetime)
+	out, err := cmd.StdoutPipe()
+	require.NoError(t, err)
+	cmd.Stderr = os.Stderr
+	require.NoError(t, cmd.Start())
+	t.Cleanup(func() {
+		if cmd.ProcessState == nil {
+			_ = cmd.Process.Kill()
+			_ = cmd.Wait()
+		}
+	})
+	reader := bufio.NewReader(out)
+	line, err := reader.ReadString('\n')
+	require.NoError(t, err)
+	_, address, ok := strings.Cut(strings.TrimSpace(line), "|")
+	require.True(t, ok, line)
+	go func() { _, _ = io.Copy(io.Discard, reader) }()
+	conn, err := grpc.NewClient(address, grpc.WithTransportCredentials(insecure.NewCredentials()))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = conn.Close() })
+	return runtimev1.NewRuntimeClient(conn), lifetime, func() { require.NoError(t, cmd.Process.Signal(syscall.SIGTERM)); require.NoError(t, cmd.Wait()) }
+}
+
+func TestNextAgentEntrypoint(t *testing.T) {
+	if os.Getenv("CODEFLY_TEST_AGENT_PROCESS") != "1" {
+		t.Skip("child agent entry point")
+	}
+	main()
+}
+
+func TestDestroyReleasesLocalSourceOwnerBeforeProcessExit(t *testing.T) {
+	rt := NewRuntime(NewService())
+	original, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
+	rt.localSourceOriginal = original
+	rt.sourceStages.root = filepath.Join(t.TempDir(), "owner")
+	scratch := filepath.Join(rt.sourceStages.root, "stage")
+	require.NoError(t, os.MkdirAll(scratch, 0700))
+	rt.localSourceStage = scratch
+	rt.setSourceLocation(scratch)
+	for range 2 {
+		response, err := rt.Destroy(t.Context(), &runtimev1.DestroyRequest{})
+		require.NoError(t, err)
+		require.Equal(t, runtimev1.DestroyStatus_SUCCESS, response.GetStatus().GetState())
+	}
+	require.NoDirExists(t, filepath.Dir(scratch))
+	require.DirExists(t, original)
+	require.Equal(t, original, rt.sourceLocation)
 }
