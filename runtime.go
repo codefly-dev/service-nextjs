@@ -52,7 +52,9 @@ type Runtime struct {
 	dependencyMappings  []*basev1.NetworkMapping
 	// linkWarnings remembers which uninstalled-linked-package reasons have
 	// been reported, for which link set. Guarded by dependenciesMu.
-	linkWarnings map[string]bool
+	linkWarnings        map[string]bool
+	localSourceStage    string
+	localSourceOriginal string
 }
 
 func NewRuntime(service *Service) *Runtime {
@@ -109,6 +111,21 @@ func (s *Runtime) CreateRunnerEnvironment(ctx context.Context) error {
 		s.Runtime.RuntimeContext = setNextjsRuntimeContext(nil)
 		s.Wool.Info("no runtime context provided — auto-resolved",
 			wool.Field("mode", s.Runtime.RuntimeContext.Kind))
+	}
+
+	if (os.Getenv("CODEFLY_LOCAL_SOURCE_ROOT") != "" || os.Getenv("CODEFLY_LOCAL_SOURCE_BRANCH") != "") && (s.Runtime.IsContainerRuntime() || s.Runtime.IsNixRuntime()) {
+		return fmt.Errorf("local npm source selection for %s requires the native Next.js runner", s.sourceLocation)
+	}
+	if s.localSourceStage == "" {
+		stage, project, err := stageLocalNodeService(ctx, s.Location, s.sourceLocation)
+		if err != nil {
+			return err
+		}
+		if stage != "" {
+			s.localSourceOriginal = s.sourceLocation
+			s.localSourceStage = stage
+			s.setSourceLocation(project)
+		}
 	}
 
 	// Resolve the runtime image: settings override takes priority, else
@@ -221,6 +238,13 @@ func (s *Runtime) Load(ctx context.Context, req *runtimev1.LoadRequest) (*runtim
 	sourceLocation, err := s.LocalDirCreate(ctx, "%s", s.Settings.NodeSourceDir())
 	if err != nil {
 		return s.Runtime.LoadErrorf(err, "creating source location")
+	}
+	if s.localSourceStage != "" {
+		physical, resolveErr := filepath.EvalSymlinks(sourceLocation)
+		if resolveErr != nil || physical != s.localSourceOriginal {
+			return s.Runtime.LoadErrorf(fmt.Errorf("destroy the previous local Node.js stage before loading a different checkout"), "loading source")
+		}
+		sourceLocation = s.sourceLocation
 	}
 	s.setSourceLocation(sourceLocation)
 	s.packageManifest, err = readNodePackageManifest(sourceLocation)
@@ -365,7 +389,7 @@ func (s *Runtime) Init(ctx context.Context, req *runtimev1.InitRequest) (*runtim
 		return s.Runtime.InitError(err)
 	}
 
-	if s.Settings.HotReload && s.executionProfile == NextExecutionDevelopment {
+	if s.localSourceStage == "" && s.HotReload && s.executionProfile == NextExecutionDevelopment {
 		dependencies := requirements.Clone()
 		dependencies.Localize(s.Location)
 		conf := services.NewWatchConfiguration(dependencies)
@@ -764,6 +788,14 @@ func (s *Runtime) Destroy(ctx context.Context, req *runtimev1.DestroyRequest) (*
 		s.runnerEnvironment = nil
 	}
 
+	if s.localSourceStage != "" {
+		if err := os.RemoveAll(s.localSourceStage); err != nil {
+			return s.Runtime.DestroyError(err)
+		}
+		s.setSourceLocation(s.localSourceOriginal)
+		s.localSourceOriginal = ""
+		s.localSourceStage = ""
+	}
 	return s.Runtime.DestroyResponse()
 }
 

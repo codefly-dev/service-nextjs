@@ -55,3 +55,9 @@ When adding a package, declare its exact dependency in `code/package.json`,
 regenerate `code/package-lock.json`, and run lint, typecheck, tests, and a
 production build. SaaS applications should consume the public SDK owned by the
 SaaS Starter instead of creating a second contract in this template.
+
+With Codefly's explicit local source root and branch, a native run builds npm
+dependencies from those checkouts in a private copy of this service. After
+editing the application or a dependency, destroy the run and start a new one.
+Destroying the run removes the copy. Nix and container runs require
+the normal published install.
