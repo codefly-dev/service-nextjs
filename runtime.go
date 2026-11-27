@@ -506,7 +506,7 @@ func (s *Runtime) Start(ctx context.Context, req *runtimev1.StartRequest) (*runt
 		resources.Env("NEXT_TELEMETRY_DISABLED", "1"),
 	}
 	if s.localSourceStage != "" {
-		directories, err := selectedModuleDirectories(ctx, s.localSourceOriginal, s.Settings.LocalModuleDirectories, allEnvs)
+		directories, err := selectedModuleDirectories(ctx, s.localSourceOriginal, s.LocalModuleDirectories, allEnvs)
 		if err != nil {
 			return s.Runtime.StartErrorf(err, "resolving local module directories")
 		}
