@@ -15,8 +15,13 @@ import (
 	runtimev1 "github.com/codefly-dev/core/generated/go/codefly/services/runtime/v1"
 	"github.com/codefly-dev/core/network"
 	"github.com/codefly-dev/core/resources"
+	"github.com/codefly-dev/core/wool"
 	"github.com/stretchr/testify/require"
 )
+
+type stageLogCapture struct{ lines []string }
+
+func (c *stageLogCapture) Process(entry *wool.Log) { c.lines = append(c.lines, entry.String()) }
 
 func TestLocalSourceStageUsesTheInvokingCLIAndCleansFailedStages(t *testing.T) {
 	service := t.TempDir()
@@ -28,9 +33,18 @@ func TestLocalSourceStageUsesTheInvokingCLIAndCleansFailedStages(t *testing.T) {
 	t.Setenv("CODEFLY_LOCAL_SOURCE_ROOT", service)
 	t.Setenv("CODEFLY_LOCAL_SOURCE_BRANCH", "topic")
 	t.Setenv("CODEFLY_BINARY", script)
-	require.NoError(t, os.WriteFile(script, []byte("#!/bin/sh\n[ \"$1\" = local-npm-service ] || exit 2\npwd > \"$TEST_STAGE_CWD\"\nexit 7\n"), 0700))
-	_, _, err := stageLocalNodeService(t.Context(), service, project)
+	require.NoError(t, os.WriteFile(script, []byte("#!/bin/sh\n[ \"$1\" = local-npm-service ] || exit 2\npwd > \"$TEST_STAGE_CWD\"\necho 'npm error code ENOTFOUND' >&2\necho 'registry URL contains SECRET-SENTINEL' >&2\necho 'codefly: local npm package failed: @example/kit' >&2\nexit 7\n"), 0700))
+	capture := &stageLogCapture{}
+	ctx := wool.New(t.Context(), &wool.Resource{Kind: "service", Unique: "saas/frontend"}).WithLogger(capture).Inject(t.Context())
+	_, _, err := stageLocalNodeService(ctx, service, project)
 	require.ErrorContains(t, err, "exit status 7")
+	require.ErrorContains(t, err, "@example/kit")
+	require.ErrorContains(t, err, "ENOTFOUND")
+	require.NotContains(t, err.Error(), "SECRET-SENTINEL")
+	logs := strings.Join(capture.lines, "\n")
+	require.Contains(t, logs, "@example/kit")
+	require.Contains(t, logs, "ENOTFOUND")
+	require.NotContains(t, logs, "SECRET-SENTINEL")
 	cwd, err := os.ReadFile(log)
 	require.NoError(t, err)
 	require.NoDirExists(t, strings.TrimSpace(string(cwd)))
@@ -76,6 +90,27 @@ func TestNativeNextServesEditedSourcePackage(t *testing.T) {
 	t.Setenv("CODEFLY_LOCAL_SOURCE_ROOT", collection)
 	t.Setenv("CODEFLY_LOCAL_SOURCE_BRANCH", "topic")
 	t.Setenv(resources.CodeflyHomeEnv, t.TempDir())
+	t.Run("missing local checkout is named before npm runs", func(t *testing.T) {
+		manifest := filepath.Join(dir, "code", "package.json")
+		t.Cleanup(func() { require.NoError(t, os.WriteFile(manifest, pkg, 0600)) })
+		require.NoError(t, os.WriteFile(manifest, []byte(`{"name":"app","dependencies":{"@codefly-dev/missing":"1.0.0"}}`), 0600))
+		_, _, err := stageLocalNodeService(t.Context(), dir, filepath.Join(dir, "code"))
+		require.ErrorContains(t, err, "expected one local source for @codefly-dev/missing, found 0")
+	})
+	t.Run("failed local package is reported by the invoking CLI", func(t *testing.T) {
+		bin := t.TempDir()
+		require.NoError(t, os.WriteFile(filepath.Join(bin, "npm"), []byte("#!/bin/sh\necho 'npm error code ENOTFOUND' >&2\necho 'registry URL contains SECRET-SENTINEL' >&2\nexit 1\n"), 0700))
+		t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+		capture := &stageLogCapture{}
+		ctx := wool.New(t.Context(), &wool.Resource{Kind: "service", Unique: "app/frontend"}).WithLogger(capture).Inject(t.Context())
+		_, _, err := stageLocalNodeService(ctx, dir, filepath.Join(dir, "code"))
+		require.ErrorContains(t, err, "@codefly-dev/local-next-kit")
+		logs := strings.Join(capture.lines, "\n")
+		require.Contains(t, logs, "@codefly-dev/local-next-kit")
+		require.Contains(t, logs, "ENOTFOUND")
+		require.NotContains(t, logs, "SECRET-SENTINEL")
+	})
+
 	ws, err := resources.LoadWorkspaceFromDir(ctx, serviceRepo)
 	require.NoError(t, err)
 	ports, err := network.NewRuntimeManager(ctx, nil)
