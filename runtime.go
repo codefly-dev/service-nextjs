@@ -505,6 +505,13 @@ func (s *Runtime) Start(ctx context.Context, req *runtimev1.StartRequest) (*runt
 		resources.Env("NODE_OPTIONS", "--max-old-space-size=2048"),
 		resources.Env("NEXT_TELEMETRY_DISABLED", "1"),
 	}
+	if s.localSourceStage != "" {
+		directories, err := selectedModuleDirectories(ctx, s.localSourceOriginal, s.Settings.LocalModuleDirectories, allEnvs)
+		if err != nil {
+			return s.Runtime.StartErrorf(err, "resolving local module directories")
+		}
+		commonRuntimeEnvs = append(commonRuntimeEnvs, directories...)
+	}
 	scopedOutput, err := s.developmentOutputEnvironment(allEnvs)
 	if err != nil {
 		return s.Runtime.StartErrorf(err, "preparing Next.js development output")

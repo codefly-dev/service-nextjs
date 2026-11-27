@@ -87,6 +87,10 @@ type Settings struct {
 	// into the deploy ConfigMap and reaches the container through envFrom — the
 	// env-var seam, as opposed to ConfigMounts which projects files.
 	Environment map[string]string `yaml:"environment,omitempty"`
+
+	// LocalModuleDirectories provides module-relative directories as server
+	// environment variables when native source selection relocates the app.
+	LocalModuleDirectories map[string]string `yaml:"local-module-directories,omitempty"`
 }
 
 // EnvironmentKeys returns the declared environment-variable names in sorted

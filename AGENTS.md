@@ -27,6 +27,12 @@ gets made there.
    validated on an environment.
 5. No test starts a Kubernetes cluster.
 
+A native source-selected service can declare `spec.local-module-directories`,
+mapping a server environment variable to a directory relative to its owning
+module. The agent resolves the path from the original project before starting
+the staged app. Explicit runtime overrides take precedence. This setting
+applies only to local source staging and adds no files to deployment images.
+
 ## How to behave
 
 Fleet standard — [handbook#68](https://github.com/obin-ai/handbook/issues/68).

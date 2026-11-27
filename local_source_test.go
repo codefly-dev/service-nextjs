@@ -64,7 +64,8 @@ func TestNativeNextServesEditedSourcePackage(t *testing.T) {
 	require.NoError(t, os.Mkdir(kit, 0700))
 	id, env := testIdentity(t, serviceRepo)
 	dir := filepath.Join(serviceRepo, id.RelativeToWorkspace)
-	writeProductionTestFile(t, dir, "service.codefly.yaml", "name: frontend\nversion: 0.0.0\nendpoints:\n  - {name: http, api: http}\n")
+	writeProductionTestFile(t, dir, "service.codefly.yaml", "name: frontend\nversion: 0.0.0\nendpoints:\n  - {name: http, api: http}\nspec:\n  local-module-directories:\n    FIXTURES_DIR: fixtures\n")
+	writeProductionTestFile(t, filepath.Dir(dir), "fixtures/local.txt", "module fixture")
 	base, err := readNodePackageManifest("base/code")
 	require.NoError(t, err)
 	deps := map[string]string{"@codefly-dev/local-next-kit": "file:missing-published.tgz"}
@@ -75,6 +76,7 @@ func TestNativeNextServesEditedSourcePackage(t *testing.T) {
 	require.NoError(t, err)
 	writeProductionTestFile(t, dir, "code/package.json", string(pkg))
 	writeProductionTestFile(t, dir, "code/pages/index.js", "import message from '@codefly-dev/local-next-kit'; export default function Page(){return message}")
+	writeProductionTestFile(t, dir, "code/pages/api/fixtures.js", `import fs from 'node:fs';import path from 'node:path';export default function fixtures(_req,res){res.send(fs.readFileSync(path.join(process.env.FIXTURES_DIR,'local.txt'),'utf8'))}`)
 	writeProductionTestFile(t, dir, "code/next.config.mjs", "export default {transpilePackages: ['@codefly-dev/local-next-kit']}")
 	writeProductionTestFile(t, kit, "style.css", "body { color: navy; }")
 	writeProductionTestFile(t, kit, "package.json", `{"name":"@codefly-dev/local-next-kit","version":"2.0.0","main":"index.js","peerDependencies":{"react":"*"}}`)
@@ -146,6 +148,13 @@ func TestNativeNextServesEditedSourcePackage(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, http.StatusOK, res.StatusCode)
 	require.Contains(t, string(body), "edited local Next kit")
+	fixtureRes, err := http.Get(strings.TrimRight(endpoint.Address, "/") + "/api/fixtures")
+	require.NoError(t, err)
+	defer func() { _ = fixtureRes.Body.Close() }()
+	fixture, err := io.ReadAll(fixtureRes.Body)
+	require.NoError(t, err)
+	require.Equal(t, http.StatusOK, fixtureRes.StatusCode)
+	require.Equal(t, "module fixture", string(fixture))
 	require.NoDirExists(t, filepath.Join(dir, "code", "node_modules"))
 }
 
