@@ -10,8 +10,8 @@ import (
 	"strings"
 	"testing"
 
-	basev0 "github.com/codefly-dev/core/generated/go/codefly/base/v0"
-	runtimev0 "github.com/codefly-dev/core/generated/go/codefly/services/runtime/v0"
+	basev1 "github.com/codefly-dev/core/generated/go/codefly/base/v1"
+	runtimev1 "github.com/codefly-dev/core/generated/go/codefly/services/runtime/v1"
 	"github.com/codefly-dev/core/resources"
 	"github.com/stretchr/testify/require"
 )
@@ -58,7 +58,7 @@ func TestRuntimeInstallsALinkSpelledWithTheFilePrefix(t *testing.T) {
 	writeAppLock(t, source, "file:../../remote")
 	// The application's own install is not what this pins: npm resolved it
 	// already, which is the state the linked install has to be reached from.
-	require.NoError(t, os.MkdirAll(filepath.Join(source, "node_modules"), 0o755))
+	recordAppInstalled(t, source)
 
 	runtime := initializedNativeRuntime(t, ctx, identity, environment)
 
@@ -84,7 +84,7 @@ func TestRuntimeInstallsALinkedPackageAboveTheWorkspace(t *testing.T) {
 	copyTestdata(t, filepath.Join("testdata", "linked-package", "remote"), remote)
 	// From the source: code -> frontend -> mod -> playground -> root.
 	writeAppLock(t, source, "../../../../remote")
-	require.NoError(t, os.MkdirAll(filepath.Join(source, "node_modules"), 0o755))
+	recordAppInstalled(t, source)
 
 	runtime := initializedNativeRuntime(t, ctx, identity, environment)
 
@@ -253,20 +253,20 @@ func TestExternalLinksNameOnlyPackagesOutsideTheSource(t *testing.T) {
 
 // initializedNativeRuntime loads and initializes the runtime against the
 // fixture workspace, the state ensureNodeDependencies is reached from.
-func initializedNativeRuntime(t *testing.T, ctx context.Context, identity *basev0.ServiceIdentity, environment *resources.Environment) *Runtime {
+func initializedNativeRuntime(t *testing.T, ctx context.Context, identity *basev1.ServiceIdentity, environment *resources.Environment) *Runtime {
 	t.Helper()
 	runtime := NewRuntime(NewService())
 	env, err := environment.Proto()
 	require.NoError(t, err)
-	_, err = runtime.Load(ctx, &runtimev0.LoadRequest{Identity: identity, Environment: env, DisableCatch: true})
+	_, err = runtime.Load(ctx, &runtimev1.LoadRequest{Identity: identity, Environment: env, DisableCatch: true})
 	require.NoError(t, err)
 	t.Cleanup(func() {
-		_, err := runtime.Destroy(ctx, &runtimev0.DestroyRequest{})
+		_, err := runtime.Destroy(ctx, &runtimev1.DestroyRequest{})
 		require.NoError(t, err)
 	})
-	ready, err := runtime.Init(ctx, &runtimev0.InitRequest{RuntimeContext: resources.NewRuntimeContextNative()})
+	ready, err := runtime.Init(ctx, &runtimev1.InitRequest{RuntimeContext: resources.NewRuntimeContextNative()})
 	require.NoError(t, err)
-	require.Equal(t, runtimev0.InitStatus_READY, ready.GetStatus().GetState(), ready.GetStatus().GetMessage())
+	require.Equal(t, runtimev1.InitStatus_READY, ready.GetStatus().GetState(), ready.GetStatus().GetMessage())
 	return runtime
 }
 
@@ -285,6 +285,18 @@ func writeAppLock(t *testing.T, source, resolved string) {
 }
 `, "file:"+strings.TrimPrefix(resolved, "file:"), resolved)
 	require.NoError(t, os.WriteFile(filepath.Join(source, "package-lock.json"), []byte(lock), 0o644))
+}
+
+// recordAppInstalled leaves the application's node_modules the way a completed
+// install leaves it: holding npm's record of the one link the lock asks for.
+// An empty directory would not do, because that is a tree nothing was
+// installed into.
+func recordAppInstalled(t *testing.T, source string) {
+	t.Helper()
+	modules := filepath.Join(source, "node_modules")
+	require.NoError(t, os.MkdirAll(modules, 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(modules, ".package-lock.json"),
+		[]byte(`{"lockfileVersion": 3, "packages": {"node_modules/remote": {"link": true}}}`), 0o644))
 }
 
 func copyTestdata(t *testing.T, from, to string) {

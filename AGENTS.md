@@ -1,6 +1,6 @@
 # Working in codefly-dev/service-nextjs
 
-`github.com/codefly-dev/service-nextjs` (Go 1.27.3) is the codefly **service
+`github.com/codefly-dev/service-nextjs` (Go 1.27.4) is the codefly **service
 agent** for Next.js and Node frontends. `main()` registers one service as Agent,
 Builder, Runtime, Code and Tooling with `agents.Serve`, and GoReleaser ships it
 as the binary core downloads. It owns what is Next.js-specific: the scaffolded
@@ -16,6 +16,27 @@ is the CLI's (`codefly-dev/cli`) — `Builder.Build` emits a plan and refuses an
 empty `output_directory`. When the change you need belongs to one of them, it
 gets made there.
 
+## How you build here
+
+1. What a person exercises is a composed service started by `codefly run
+   service`, never a hand-written server or a launcher.
+2. Code generated from a contract comes from `codefly generate`.
+3. Never hardcode an address, port, DSN, credential or host name; the SDK and
+   the CLI resolve each one.
+4. Local first, from the lowest level, and no pull request until the change is
+   validated on an environment.
+5. No test starts a Kubernetes cluster.
+
+A native source-selected service can declare `spec.local-module-directories`,
+mapping a server environment variable to a directory relative to its owning
+module. The agent resolves the path from the original project before starting
+the staged app. Explicit runtime overrides take precedence. This setting
+applies only to local source staging and adds no files to deployment images.
+
+Native source-selected application stages belong to the agent process. Runtime
+Stop leaves the stage available for Start; explicit Destroy or terminal agent
+exit removes the private stage and its installer scratch directory.
+
 ## How to behave
 
 Fleet standard — [handbook#68](https://github.com/obin-ai/handbook/issues/68).
@@ -28,10 +49,7 @@ Fleet standard — [handbook#68](https://github.com/obin-ai/handbook/issues/68).
   existing seam answered, and your reason for its placement is that a
   convenient loop was already there rather than that the responsibility belongs
   to it.
-- **Build the simplest thing that works; size is the signal.** A coding task's
-  budget is about **500 hand-written lines** — generated output does not count,
-  tests count apart — and past **2,000** the change has become a second system,
-  so **stop and ask the user** instead of finishing it. Two tells, checkable
+- **Build the simplest thing that works.** Two tells that a change is not it, checkable
   before the code exists: you cannot name the one responsibility the change
   adds, and it is growing to make the end goal pass rather than to put a
   behaviour where it belongs. Wanting it to work licenses no means to get
@@ -73,7 +91,7 @@ Fleet standard — [handbook#68](https://github.com/obin-ai/handbook/issues/68).
 
 Derived from `.github/workflows/ci.yml`, which delegates to the reusable
 `codefly-dev/core/.github/workflows/go-service-ci.yml@v0.19.4`. CI reads the Go
-version from `go.mod` (1.27.3) and caches nothing.
+version from `go.mod` (1.27.4) and caches nothing.
 
 ```bash
 go build ./...          # CI: build
