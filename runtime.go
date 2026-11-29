@@ -52,7 +52,11 @@ type Runtime struct {
 	dependencyMappings  []*basev1.NetworkMapping
 	// linkWarnings remembers which uninstalled-linked-package reasons have
 	// been reported, for which link set. Guarded by dependenciesMu.
-	linkWarnings        map[string]bool
+	linkWarnings map[string]bool
+	// installedModulesDir is where the run's installed tree lives on this
+	// host when that is not the source's own node_modules: the cache a
+	// container run mounts over it. Empty otherwise.
+	installedModulesDir string
 	sourceStages        localStageOwner
 	localSourceStage    string
 	localSourceOriginal string
@@ -180,13 +184,15 @@ func (s *Runtime) CreateRunnerEnvironment(ctx context.Context) error {
 		if err != nil {
 			return s.Wool.Wrapf(err, "cannot fingerprint Node dependencies")
 		}
-		if _, err := dockerEnv.WithPersistentCacheMount(
+		installedModulesDir, err := dockerEnv.WithPersistentCacheMount(
 			ctx,
 			dependencyCacheKey,
 			filepath.Join(s.sourceLocation, "node_modules"),
-		); err != nil {
+		)
+		if err != nil {
 			return s.Wool.Wrapf(err, "cannot isolate Node dependencies")
 		}
+		s.installedModulesDir = installedModulesDir
 		dockerEnv.WithPause()
 		// Bind the HTTP endpoint's container port to the host so the
 		// browser can reach `next dev` inside the container.
@@ -1229,7 +1235,7 @@ func (s *Runtime) ensureNodeDependencies(ctx context.Context) error {
 	if s.runnerEnvironment == nil {
 		return fmt.Errorf("runner environment is not initialized")
 	}
-	if !s.nodeDependenciesPresent(ctx) {
+	if !s.nodeDependenciesPresent() {
 		if err := s.installNodeDependencies(ctx, s.sourceLocation); err != nil {
 			return err
 		}
@@ -1274,7 +1280,7 @@ func (s *Runtime) ensureLinkedNodeDependencies(ctx context.Context) error {
 		if !containedIn(root, target) {
 			s.warnLinkAboveWorkspace(links[index], target, root, bounded)
 		}
-		if info, err := os.Stat(filepath.Join(target, "node_modules")); err == nil && info.IsDir() {
+		if nodeInstallComplete(target, filepath.Join(target, "node_modules")) {
 			continue
 		}
 		if err := s.installNodeDependencies(ctx, target); err != nil {
@@ -1503,25 +1509,70 @@ func missingPlaywrightBrowsers(report []byte) []string {
 	return browsers
 }
 
-func (s *Runtime) nodeDependenciesPresent(ctx context.Context) bool {
-	if !s.Runtime.IsContainerRuntime() {
-		info, err := os.Stat(filepath.Join(s.sourceLocation, "node_modules"))
-		return err == nil && info.IsDir()
+// nodeDependenciesPresent reports whether the tree this run executes against
+// holds a completed install of the current lockfile. A container run mounts a
+// platform-specific cache over the source's node_modules, and that cache is a
+// directory core creates before anything is installed into it, so it is the
+// cache's content that is read, never the host's own (macOS) tree.
+func (s *Runtime) nodeDependenciesPresent() bool {
+	modulesDir := s.installedModulesDir
+	if !s.Runtime.IsContainerRuntime() || modulesDir == "" {
+		modulesDir = filepath.Join(s.sourceLocation, "node_modules")
 	}
+	return nodeInstallComplete(s.sourceLocation, modulesDir)
+}
 
-	// The container has a platform-specific cache layered over the host
-	// node_modules path. Inspect from inside the selected runtime; checking the
-	// host would incorrectly treat macOS dependencies as valid for Linux.
-	proc, err := s.runnerEnvironment.NewProcess(
-		"node",
-		"-e",
-		"const fs=require('fs'); process.exit(fs.existsSync('node_modules') ? 0 : 1)",
-	)
+// nodeInstallComplete reports whether modulesDir holds a completed install of
+// what the package at packageDir requires. The directory existing proves
+// nothing: a mounted cache exists while empty, and an interrupted install
+// leaves a partial tree. npm records the tree it installed in
+// `.package-lock.json` inside node_modules, and writes it last, after every
+// package is unpacked and built; that record is compared with the lockfile.
+// A package the lock marks optional may be absent, because npm installs only
+// the ones built for the execution platform.
+func nodeInstallComplete(packageDir, modulesDir string) bool {
+	lock, err := readNodePackageLock(packageDir)
 	if err != nil {
 		return false
 	}
-	proc.WithOutput(io.Discard)
-	return proc.Run(ctx) == nil
+	required := map[string]string{}
+	if lock != nil {
+		for location, entry := range lock.Packages {
+			if strings.HasPrefix(location, "node_modules/") && !entry.Optional {
+				required[location] = entry.Version
+			}
+		}
+	} else {
+		// Unpinned: nothing records versions, so what package.json declares
+		// must at least be installed.
+		manifest, err := readNodePackageManifest(packageDir)
+		if err != nil {
+			return false
+		}
+		for _, declared := range []map[string]string{manifest.Dependencies, manifest.DevDependencies} {
+			for name := range declared {
+				required["node_modules/"+name] = ""
+			}
+		}
+	}
+	if len(required) == 0 {
+		return true
+	}
+	data, err := os.ReadFile(filepath.Join(modulesDir, ".package-lock.json"))
+	if err != nil {
+		return false
+	}
+	var installed nodePackageLock
+	if err := json.Unmarshal(data, &installed); err != nil {
+		return false
+	}
+	for location, version := range required {
+		entry, ok := installed.Packages[location]
+		if !ok || (version != "" && entry.Version != version) {
+			return false
+		}
+	}
+	return true
 }
 
 func nodeDependencyCacheKey(sourceLocation, executionPlatform string) (string, error) {

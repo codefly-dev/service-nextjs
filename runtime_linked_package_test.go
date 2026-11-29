@@ -58,7 +58,7 @@ func TestRuntimeInstallsALinkSpelledWithTheFilePrefix(t *testing.T) {
 	writeAppLock(t, source, "file:../../remote")
 	// The application's own install is not what this pins: npm resolved it
 	// already, which is the state the linked install has to be reached from.
-	require.NoError(t, os.MkdirAll(filepath.Join(source, "node_modules"), 0o755))
+	recordAppInstalled(t, source)
 
 	runtime := initializedNativeRuntime(t, ctx, identity, environment)
 
@@ -84,7 +84,7 @@ func TestRuntimeInstallsALinkedPackageAboveTheWorkspace(t *testing.T) {
 	copyTestdata(t, filepath.Join("testdata", "linked-package", "remote"), remote)
 	// From the source: code -> frontend -> mod -> playground -> root.
 	writeAppLock(t, source, "../../../../remote")
-	require.NoError(t, os.MkdirAll(filepath.Join(source, "node_modules"), 0o755))
+	recordAppInstalled(t, source)
 
 	runtime := initializedNativeRuntime(t, ctx, identity, environment)
 
@@ -285,6 +285,18 @@ func writeAppLock(t *testing.T, source, resolved string) {
 }
 `, "file:"+strings.TrimPrefix(resolved, "file:"), resolved)
 	require.NoError(t, os.WriteFile(filepath.Join(source, "package-lock.json"), []byte(lock), 0o644))
+}
+
+// recordAppInstalled leaves the application's node_modules the way a completed
+// install leaves it: holding npm's record of the one link the lock asks for.
+// An empty directory would not do, because that is a tree nothing was
+// installed into.
+func recordAppInstalled(t *testing.T, source string) {
+	t.Helper()
+	modules := filepath.Join(source, "node_modules")
+	require.NoError(t, os.MkdirAll(modules, 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(modules, ".package-lock.json"),
+		[]byte(`{"lockfileVersion": 3, "packages": {"node_modules/remote": {"link": true}}}`), 0o644))
 }
 
 func copyTestdata(t *testing.T, from, to string) {

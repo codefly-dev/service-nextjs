@@ -246,6 +246,7 @@ type nodePackageLock struct {
 		Version  string `json:"version"`
 		Resolved string `json:"resolved"`
 		Link     bool   `json:"link"`
+		Optional bool   `json:"optional"`
 	} `json:"packages"`
 }
 
