@@ -9,6 +9,7 @@ import (
 	runtimev1 "github.com/codefly-dev/core/generated/go/codefly/services/runtime/v1"
 	"github.com/codefly-dev/core/resources"
 	"github.com/codefly-dev/core/runners/dockerrun"
+	"github.com/codefly-dev/core/runners/recoveryscope"
 	"github.com/stretchr/testify/require"
 )
 
@@ -151,6 +152,11 @@ func TestContainerRunInstallsIntoItsFreshDependencyCache(t *testing.T) {
 		t.Skip("no Docker engine: the container dependency cache is not exercised")
 	}
 	t.Setenv(resources.CodeflyHomeEnv, t.TempDir())
+	// Under `codefly agent ci` this test binary is itself a service process
+	// and inherits the run's container recovery marker, which names the run's
+	// launcher, not this test's parent; core refuses to create a container on
+	// it. This runtime is the test's own and is destroyed by the test.
+	t.Setenv(recoveryscope.EnvironmentVariable, "")
 	// Resolved, because the container mounts the service directory as it is
 	// spelled and works from the source directory as it resolves: under a
 	// symlinked temporary directory (macOS) the two name different paths.
