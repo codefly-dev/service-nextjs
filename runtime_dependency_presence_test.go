@@ -176,6 +176,12 @@ func TestContainerRunInstallsIntoItsFreshDependencyCache(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, runtimev1.InitStatus_READY, ready.GetStatus().GetState(), ready.GetStatus().GetMessage())
 
+	// The container runs as the invoking user, who has no home in the image;
+	// npm fails any install that fetches a package without a writable one.
+	home, err := runtime.runnerEnvironment.NewProcess("sh", "-c", `test "$HOME" = "$1" && test -w "$HOME"`, "sh", containerHome)
+	require.NoError(t, err)
+	require.NoError(t, home.Run(ctx), "the container user has a writable home")
+
 	cache := runtime.installedModulesDir
 	require.NotEmpty(t, cache, "a container run names the cache it mounts")
 	require.NotEqual(t, filepath.Join(source, "node_modules"), cache)

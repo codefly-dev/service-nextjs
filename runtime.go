@@ -159,6 +159,20 @@ func (s *Runtime) CreateRunnerEnvironment(ctx context.Context) error {
 			return s.Wool.Wrapf(err, "cannot create docker runner environment")
 		}
 		dockerEnv.WithWorkDir(s.sourceLocation)
+		// Run as the invoking host user. The agent reads what the container
+		// installs (the record npm leaves in the dependency cache decides
+		// whether an install is complete), and core's exec wrapper leaves
+		// every file a container process writes private to its owner. As the
+		// image's root those files are unreadable to a non-root agent on any
+		// host that does not remap ownership (Linux), which then reinstalls
+		// on every start.
+		dockerEnv.WithUser(fmt.Sprintf("%d:%d", os.Getuid(), os.Getgid()))
+		// The host user has no home inside the image, and npm keeps its
+		// download cache and logs under $HOME: without a writable one every
+		// install that fetches a package fails on `mkdir /.npm`. The
+		// container's own /tmp is writable by any user and lives exactly as
+		// long as root's home did.
+		dockerEnv.WithEnvironmentVariables(ctx, resources.Env("HOME", containerHome))
 		if s.projectKind == nodeProjectNextJS {
 			// The source bind mount is intentionally shared so edits remain visible
 			// to Next.js. Its build/runtime state is not source: sharing `.next`
@@ -1508,6 +1522,10 @@ func missingPlaywrightBrowsers(report []byte) []string {
 	}
 	return browsers
 }
+
+// containerHome is the home a container run gives its processes: the run
+// executes as the invoking host user, who has none in the image.
+const containerHome = "/tmp"
 
 // nodeDependenciesPresent reports whether the tree this run executes against
 // holds a completed install of the current lockfile. A container run mounts a
