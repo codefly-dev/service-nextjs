@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"github.com/codefly-dev/core/readiness"
 	"net/http"
 	"strings"
+	"time"
 
 	agentv1 "github.com/codefly-dev/core/generated/go/codefly/services/agent/v1"
 	"github.com/codefly-dev/core/resources"
@@ -90,7 +92,7 @@ func (s *Runtime) cmdScreenshot(ctx context.Context, args []string) (string, err
 	return fmt.Sprintf("Screenshot saved to %s", outputPath), nil
 }
 
-func (s *Runtime) cmdHealth(_ context.Context, _ []string) (string, error) {
+func (s *Runtime) cmdHealth(ctx context.Context, _ []string) (string, error) {
 	if s.runner == nil {
 		return "NOT RUNNING", nil
 	}
@@ -98,12 +100,11 @@ func (s *Runtime) cmdHealth(_ context.Context, _ []string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	resp, err := http.Get(addr)
+	status, err := readiness.HTTPStatus(ctx, &http.Client{Timeout: 2 * time.Second}, addr)
 	if err != nil {
 		return fmt.Sprintf("UNHEALTHY: %v", err), nil
 	}
-	defer resp.Body.Close()
-	return fmt.Sprintf("HEALTHY: HTTP %d", resp.StatusCode), nil
+	return fmt.Sprintf("HEALTHY: HTTP %d", status), nil
 }
 
 // cmdFramework answers the question the agent version cannot: this agent ships a

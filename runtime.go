@@ -7,8 +7,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/codefly-dev/core/readiness"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -742,6 +744,10 @@ func waitForHTTPReady(
 		return errors.New("readiness poll interval must be greater than zero")
 	}
 
+	if _, err := url.ParseRequestURI(address); err != nil {
+		return fmt.Errorf("build readiness request: %w", err)
+	}
+
 	timer := time.NewTimer(timeout)
 	defer timer.Stop()
 	ticker := time.NewTicker(pollInterval)
@@ -749,13 +755,8 @@ func waitForHTTPReady(
 
 	var lastErr error
 	for {
-		request, err := http.NewRequestWithContext(ctx, http.MethodGet, address, nil)
-		if err != nil {
-			return fmt.Errorf("build readiness request: %w", err)
-		}
-		response, err := client.Do(request)
+		_, err := readiness.HTTPStatus(ctx, client, address)
 		if err == nil {
-			_ = response.Body.Close()
 			return nil
 		}
 		lastErr = err
