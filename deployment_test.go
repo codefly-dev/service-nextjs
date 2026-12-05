@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -313,23 +314,25 @@ func requireNoDeploymentFile(t *testing.T, destination string, elements ...strin
 
 // The CLI allocates this service's http endpoint an in-cluster port and tells
 // every consumer to dial it; the Service must publish that port and forward it
-// to the container's 3000.
+// to the container port declared by the agent.
 func TestDeployServicePublishesAllocatedPort(t *testing.T) {
 	builder, identity, environment := loadDeployTestBuilder(t)
-	mappings := []*basev1.NetworkMapping{httpMapping(builder, identity, "http", 8080)}
+	published := containerPort + 1
+	mappings := []*basev1.NetworkMapping{httpMapping(builder, identity, "http", published)}
 
 	service, output := deployServiceManifest(t, builder, environment, mappings)
 	require.Equal(t, builderv1.KubernetesManifestValidation_STATUS_PASSED, output.GetValidation().GetStaticValidation())
-	require.Contains(t, service, "  ports:\n    - port: 8080\n      targetPort: 3000\n")
-	require.NotContains(t, service, "port: 3000\n")
+	require.Contains(t, service, fmt.Sprintf("  ports:\n    - port: %d\n      targetPort: %d\n", published, containerPort))
+	require.NotContains(t, service, fmt.Sprintf("port: %d\n", containerPort))
 	require.NotContains(t, service, "name: http-")
 }
 
 func TestDeployServiceNamesPortsOnlyWhenMoreThanOne(t *testing.T) {
 	builder, identity, environment := loadDeployTestBuilder(t)
+	published := containerPort + 1
 	mappings := []*basev1.NetworkMapping{
-		httpMapping(builder, identity, "http", 8080),
-		httpMapping(builder, identity, "admin", 8081),
+		httpMapping(builder, identity, "http", published),
+		httpMapping(builder, identity, "admin", published+1),
 		// Another service's endpoint and an external endpoint of this one are
 		// never published by this Service.
 		{
@@ -351,8 +354,8 @@ func TestDeployServiceNamesPortsOnlyWhenMoreThanOne(t *testing.T) {
 
 	service, output := deployServiceManifest(t, builder, environment, mappings)
 	require.Equal(t, builderv1.KubernetesManifestValidation_STATUS_PASSED, output.GetValidation().GetStaticValidation())
-	require.Contains(t, service, "    - name: http-8080\n      port: 8080\n      targetPort: 3000\n")
-	require.Contains(t, service, "    - name: http-8081\n      port: 8081\n      targetPort: 3000\n")
+	require.Contains(t, service, fmt.Sprintf("    - name: http-%[1]d\n      port: %[1]d\n      targetPort: %[2]d\n", published, containerPort))
+	require.Contains(t, service, fmt.Sprintf("    - name: http-%[1]d\n      port: %[1]d\n      targetPort: %[2]d\n", published+1, containerPort))
 	require.NotContains(t, service, "9090")
 	require.NotContains(t, service, "9091")
 }
@@ -364,7 +367,7 @@ func TestDeployServiceFallsBackToContainerPortWithoutMapping(t *testing.T) {
 
 	service, output := deployServiceManifest(t, builder, environment, nil)
 	require.Equal(t, builderv1.KubernetesManifestValidation_STATUS_PASSED, output.GetValidation().GetStaticValidation())
-	require.Contains(t, service, "  ports:\n    - port: 3000\n      targetPort: 3000\n")
+	require.Contains(t, service, fmt.Sprintf("  ports:\n    - port: %[1]d\n      targetPort: %[1]d\n", containerPort))
 }
 
 func loadDeployTestBuilder(t *testing.T) (*Builder, *basev1.ServiceIdentity, *basev1.Environment) {
