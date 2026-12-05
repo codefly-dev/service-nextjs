@@ -4,7 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"net"
+	agenttesting "github.com/codefly-dev/core/agents/testing"
 	"os"
 	"path/filepath"
 	"strings"
@@ -16,7 +16,6 @@ import (
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
-	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/status"
 )
 
@@ -220,15 +219,9 @@ func TestRecipeBuildNegotiationOverGRPC(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
 	implementation := NewBuilder(NewService())
-	server := grpc.NewServer()
-	builderv1.RegisterBuilderServer(server, implementation)
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
-	require.NoError(t, err)
-	go func() { _ = server.Serve(listener) }()
-	t.Cleanup(server.Stop)
-	conn, err := grpc.NewClient(listener.Addr().String(), grpc.WithTransportCredentials(insecure.NewCredentials()))
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, conn.Close()) })
+	conn := agenttesting.GRPCConnection(t, func(server grpc.ServiceRegistrar) {
+		builderv1.RegisterBuilderServer(server, implementation)
+	})
 	client := services.NewBuilderAgentClient(conn)
 
 	capabilities, err := client.BuildCapabilities(ctx, &builderv1.BuildCapabilitiesRequest{})

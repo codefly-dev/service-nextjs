@@ -1,0 +1,8 @@
+transport	agent_contract_test.go	google.golang.org/grpc.NewClient	Checks the real agent binary handshake, auth metadata and discovery reply on the transport the child advertised.
+transport	local_source_test.go	net/http.Get	Reads the actual page response from a source-edited app to prove live changes reach the native HTTP listener.
+transport	local_source_test.go	google.golang.org/grpc.NewClient	Drives a separately spawned test agent on the handshake endpoint to verify signal handling and native source cleanup.
+transport	main_test.go	net/http.Client.Get	Verifies the rendered frontend answers HTTP 200 through the runtime network mapping.
+transport	native_ownership_test.go	net/http.Client.Get	Reads the fixture process identifier from its native listener and checks process ownership after cancellation.
+transport	next_output_test.go	net/http.Client.Get	Fetches the relocated standalone callback page to assert its rendered content without access to the build stage.
+transport	scoped_development_test.go	net/http.Client.Get	Reads each scope’s actual page to prove two simultaneous servers serve distinct source trees.
+transport	testdata/runtime-dependency-context/dependency.test.cjs	fetch	This synthetic plain HTTP fixture reads the injected endpoint to prove Init carried its dependency through the Node subprocess.
