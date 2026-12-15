@@ -87,9 +87,24 @@ if (context.phase === 'phase-development-server' && process.env.CODEFLY_NEXT_ADA
 return config;
 ```
 
-The scope applies to the Next output tree. In TypeScript applications Next
-also maintains `next-env.d.ts` and its TypeScript configuration at the project
-root. Those files are shared by development runs of the same checkout.
+The scope applies to the Next output tree. In a TypeScript application Next
+also maintains two files at the project root on every start, and both name the
+output directory of that run:
+
+- **The TypeScript configuration.** Next adds the output directory's type
+  globs to a configuration that stands alone. A scoped run gives Next a
+  configuration of its own, `node_modules/.cache/codefly-next/<scope>/tsconfig.json`,
+  which only extends the application's (`tsconfig.json`, or the
+  `typescript.tsconfigPath` the application selected). Next leaves a
+  configuration that extends another one unchanged, so the application's
+  committed configuration is never written by a development run. Compiler
+  options and path aliases are the application's.
+- **`next-env.d.ts`.** Next writes it beside `package.json` with the run's
+  output directory in its imports, and offers no setting to place it
+  elsewhere. It is generated: ignore it in Git rather than commit it, as the
+  scaffold does. The scaffold commits the ambient references a fresh checkout's
+  typecheck needs as `src/next.d.ts`. An application that still commits
+  `next-env.d.ts` sees it change whenever the service runs.
 
 ## Build
 

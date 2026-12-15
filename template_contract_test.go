@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io/fs"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"text/template"
@@ -428,6 +429,33 @@ func TestRenderedDockerfilePortsComeFromTheAgentPortConstants(t *testing.T) {
 		}
 		if got := strings.Count(rendered.String(), "\nEXPOSE "); got != 1 {
 			t.Fatalf("static=%v: rendered Dockerfile has %d EXPOSE lines, want 1", tc.static, got)
+		}
+	}
+}
+
+// Next rewrites next-env.d.ts on every run to name that run's output
+// directory, which differs by scope. A scaffold that committed it would have a
+// tracked file change whenever the service runs.
+func TestFactoryLeavesNextGeneratedDeclarationsUntracked(t *testing.T) {
+	if _, err := fs.Stat(factoryFS, "templates/factory/code/next-env.d.ts"); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("the scaffold ships next-env.d.ts: %v", err)
+	}
+	ignored, err := fs.ReadFile(factoryFS, "templates/factory/code/.gitignore")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(strings.Split(string(ignored), "\n"), "next-env.d.ts") {
+		t.Fatalf("the scaffold does not ignore next-env.d.ts:\n%s", ignored)
+	}
+	// The ambient types a fresh checkout's typecheck needs are committed
+	// under a name Next does not write.
+	ambient, err := fs.ReadFile(factoryFS, "templates/factory/code/src/next.d.ts")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, reference := range []string{`/// <reference types="next" />`, `/// <reference types="next/image-types/global" />`} {
+		if !strings.Contains(string(ambient), reference) {
+			t.Fatalf("src/next.d.ts lacks %s", reference)
 		}
 	}
 }
